@@ -10,6 +10,15 @@ export default {
   apply(webRouter, privateApiRouter, publicApiRouter) {
     logger.debug({}, 'Init MCP server router')
 
+    publicApiRouter.post(
+      '/mcp',
+      AuthenticationController.requireOauth('git_bridge'),
+      requireGitBridge,
+      McpController.handleAccountRequest
+    )
+    publicApiRouter.get('/mcp', McpController.methodNotAllowed)
+    publicApiRouter.delete('/mcp', McpController.methodNotAllowed)
+
     // One MCP server per project, for the users who can read it, as with
     // git clone. MCP clients send a Bearer token: on the public API router,
     // outside the CSRF protection of the web router

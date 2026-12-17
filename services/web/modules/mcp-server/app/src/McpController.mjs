@@ -23,6 +23,20 @@ import { buildProjectTools } from './ProjectTools.mjs'
 import { buildTrackedChangeTools } from './TrackedChangeTools.mjs'
 import { rateLimit } from './McpUtils.mjs'
 
+import { registerAccountTools } from './AccountTools.mjs'
+
+function projectTools(context) {
+  return {
+    ...buildProjectTools(context),
+    ...buildCompileTools(context),
+    ...buildFileTools(context),
+    ...buildCommentTools(context),
+    ...buildTrackedChangeTools(context),
+    ...buildHistoryTools(context),
+    ...buildChatTools(context),
+  }
+}
+
 // The router checked that the user can read the project
 function createServer(userId, projectId, ip) {
   const server = new McpServer(
@@ -49,15 +63,7 @@ function createServer(userId, projectId, ip) {
   )
 
   const context = { userId, projectId, ip }
-  const tools = {
-    ...buildProjectTools(context),
-    ...buildCompileTools(context),
-    ...buildFileTools(context),
-    ...buildCommentTools(context),
-    ...buildTrackedChangeTools(context),
-    ...buildHistoryTools(context),
-    ...buildChatTools(context),
-  }
+  const tools = projectTools(context)
   const key = `${projectId}:${userId}`
   for (const [name, { rateLimiter, handler, ...config }] of Object.entries(tools)) {
     server.registerTool(name, config, rateLimit(rateLimiter, key, handler))
@@ -66,12 +72,29 @@ function createServer(userId, projectId, ip) {
   return server
 }
 
+async function handleAccountRequest(req, res) {
+  const server = new McpServer({ name: 'ayakaleaf', version: '1.0.0' }, {
+    instructions: 'Use list_projects or search_projects first. Resolve duplicate names with the user. ' +
+      'Pass the exact projectId to every project tool; no current project is stored. ' +
+      'Prefer live edits for text. Use Git for binary files and batch changes. ' +
+      'Clone each project into ./<projectId>/; pull before editing locally and push your commits before live edits. ' +
+      'Keep generated files outside the clone. Never share credentials or commit build outputs. ' +
+      'Only create, rename, trash or restore projects on explicit request.',
+  })
+  registerAccountTools(server, req.oauth_user._id.toString(), req.ip, projectTools)
+  return serve(server, req, res)
+}
+
 async function handleRequest(req, res) {
   const server = createServer(
     req.oauth_user._id.toString(),
     req.params.project_id,
     req.ip
   )
+  return serve(server, req, res)
+}
+
+async function serve(server, req, res) {
   // Stateless: a new server and transport for every request
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -131,6 +154,7 @@ async function downloadOutputFile(req, res) {
 }
 
 export default {
+  handleAccountRequest: expressify(handleAccountRequest),
   handleRequest: expressify(handleRequest),
   methodNotAllowed,
   downloadOutputFile: expressify(downloadOutputFile),

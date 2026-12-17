@@ -54,14 +54,14 @@ before(function () {
 
 // A JSON-RPC request the way MCP clients send it over Streamable HTTP
 function mcp(
-  projectId: string,
+  projectId: string | null,
   token: string | null,
   method: string,
   params: Record<string, unknown> = {}
 ) {
   return cy.request({
     method: 'POST',
-    url: `/project/${projectId}/mcp`,
+    url: projectId === null ? '/mcp' : `/project/${projectId}/mcp`,
     headers: {
       Accept: 'application/json, text/event-stream',
       ...(token && { Authorization: `Bearer ${token}` }),
@@ -72,7 +72,7 @@ function mcp(
 }
 
 function callTool(
-  projectId: string,
+  projectId: string | null,
   token: string,
   name: string,
   args: Record<string, unknown> = {}
@@ -143,6 +143,92 @@ function download(link: string) {
     failOnStatusCode: false,
   })
 }
+
+describe('Account MCP project management', function () {
+  let token: string
+  let readOnly: string
+  let id: string
+  const title = `Account MCP ${uuid()}`
+  const accountOwner = `account-owner-${uuid()}@example.com`
+  const accountViewer = `account-viewer-${uuid()}@example.com`
+
+  before(function () {
+    ensureUserExists(accountOwner)
+    ensureUserExists(accountViewer)
+    login(accountOwner)
+    createGitToken().then(value => {
+      token = value
+    })
+    createProject(title).then(value => {
+      id = value
+    })
+    cy.then(() => shareProject(id, accountViewer, 'readOnly'))
+    login(accountViewer)
+    createGitToken().then(value => {
+      readOnly = value
+    })
+  })
+
+  it('requires a token and lists projects accessible to the caller', function () {
+    mcp(null, null, 'tools/list').its('status').should('eq', 401)
+    callTool(null, readOnly, 'search_projects', { query: title })
+      .then(toolJson)
+      .then(page => {
+        expect(page.total).to.equal(1)
+        expect(page.items[0]).to.include({ projectId: id, role: 'readOnly' })
+        expect(page.items[0]).not.to.have.property('tokens')
+      })
+  })
+
+  it('preserves read-only access and checks ownership', function () {
+    callTool(null, readOnly, 'get_project', { projectId: id })
+      .then(toolJson)
+      .then(project => {
+        expect(project.permissions.write).to.equal(false)
+        expect(project.permissions.rename).to.equal(false)
+      })
+    callTool(null, readOnly, 'rename_project', {
+      projectId: id,
+      name: 'Not allowed',
+    }).its('isError').should('eq', true)
+    callTool(null, readOnly, 'write_file', {
+      projectId: id,
+      path: 'blocked.txt',
+      content: 'Not allowed',
+    }).its('isError').should('eq', true)
+  })
+
+  it('keeps project and account endpoints in sync', function () {
+    callTool(null, token, 'write_file', {
+      projectId: id,
+      path: 'account.txt',
+      content: title,
+    }).then(result => expect(result.isError).not.to.equal(true))
+    callTool(id, token, 'read_file', { path: 'account.txt' }).then(result => {
+      expect(result.content[0].text).to.equal(title)
+    })
+  })
+
+  it('requires the current name to trash and can restore a project', function () {
+    const name = `Temporary ${uuid()}`
+    const renamed = `${name} renamed`
+    callTool(null, token, 'create_project', { name })
+      .then(toolJson)
+      .then(({ projectId }) => {
+        callTool(null, token, 'rename_project', { projectId, name: renamed })
+          .then(toolJson)
+          .its('name').should('eq', renamed)
+        callTool(null, token, 'trash_project', { projectId, confirmName: name })
+          .its('isError').should('eq', true)
+        callTool(null, token, 'trash_project', { projectId, confirmName: renamed })
+          .then(toolJson)
+          .its('status').should('eq', 'trashed')
+        callTool(null, token, 'untrash_project', { projectId })
+          .then(toolJson)
+          .its('status').should('eq', 'active')
+      })
+  })
+})
 
 describe('MCP server of a project', function () {
   let projectId: string
